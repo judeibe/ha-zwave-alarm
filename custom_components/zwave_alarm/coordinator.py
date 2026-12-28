@@ -60,6 +60,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         host: str,
         port: int,
         secure: bool = False,
+        token: str | None = None,
     ) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name="Z-Wave Alarm stream")
         # DataUpdateCoordinator otherwise starts `last_update_success = True`
@@ -73,6 +74,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         self._host = host
         self._port = port
         self._secure = secure
+        self._token = token
         self._event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self._keypad_event_listeners: list[Callable[[int, str, dict[str, Any]], None]] = []
         self._lock_event_listeners: list[Callable[[int, str, dict[str, Any]], None]] = []
@@ -156,7 +158,8 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         except api.TooManyRequests as err:
             raise HomeAssistantError(too_many_requests_message(err.retry_after)) from err
         except api.InvalidAuth as err:
-            raise HomeAssistantError("The Z-Wave Alarm service refused the request.") from err
+            self._start_reauth()
+            raise HomeAssistantError("The Z-Wave Alarm service refused the request. Re-enter its access token.") from err
         except api.LockUnavailable as err:  # a CannotConnect subclass, so it has to come first
             raise HomeAssistantError(f"The lock did not respond to the {what}: {err}") from err
         except api.CannotConnect as err:
@@ -168,7 +171,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         """Play a chime on one keypad via `POST /api/v1/keypads/{nodeId}/chime`, mapping client errors to HA errors."""
         await self._call_client(
             api.async_chime_keypad(
-                self._session, self._host, self._port, None, node_id, sound, volume=volume, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, sound, volume=volume, secure=self._secure
             ),
             "chime",
         )
@@ -176,7 +179,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_update_keypad_settings(self, **changes: Any) -> None:
         """Write keypad settings via `PATCH /api/v1/keypad-settings` and publish the returned settings at once."""
         settings = await self._call_client(
-            api.async_update_keypad_settings(self._session, self._host, self._port, None, changes, secure=self._secure),
+            api.async_update_keypad_settings(self._session, self._host, self._port, self._token, changes, secure=self._secure),
             "setting",
             "an administrator",
         )
@@ -191,7 +194,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_panic(self, kind: str, service: str | None = None) -> dict[str, Any]:
         """Raise a PANIC, FIRE, MEDICAL or SOS alarm via `POST /api/v1/panel/panic` and publish the new event at once."""
         event = await self._call_client(
-            api.async_panic(self._session, self._host, self._port, None, kind, service, secure=self._secure), "panic"
+            api.async_panic(self._session, self._host, self._port, self._token, kind, service, secure=self._secure), "panic"
         )
         self._publish_alarm_event(event)
         return event
@@ -199,7 +202,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_silence(self) -> list[dict[str, Any]]:
         """Mute every sounding siren via `POST /api/v1/panel/silence`; the alarm stays open. Refused when nothing sounds."""
         result = await self._call_client(
-            api.async_silence(self._session, self._host, self._port, None, secure=self._secure), "silence"
+            api.async_silence(self._session, self._host, self._port, self._token, secure=self._secure), "silence"
         )
         silenced = result["silenced"]
         for event in silenced:
@@ -212,7 +215,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         """Enroll or update a siren via `PUT /api/v1/sirens/{nodeId}` (administrator) and publish it at once."""
         siren = await self._call_client(
             api.async_put_siren(
-                self._session, self._host, self._port, None, node_id, kind, name, duration_sec, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, kind, name, duration_sec, secure=self._secure
             ),
             "siren",
         )
@@ -223,7 +226,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_delete_siren(self, node_id: int) -> None:
         """Remove an enrolled siren via `DELETE /api/v1/sirens/{nodeId}`."""
         await self._call_client(
-            api.async_delete_siren(self._session, self._host, self._port, None, node_id, secure=self._secure), "siren"
+            api.async_delete_siren(self._session, self._host, self._port, self._token, node_id, secure=self._secure), "siren"
         )
         current = self.data if self.data is not None else StreamState(panel=None, zones=[])
         self.async_set_updated_data(apply_event(current, {"type": "siren.removed", "nodeId": node_id}))
@@ -234,27 +237,27 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_set_user_code(self, user_id: str, code: str, confirm_code: str | None) -> list[dict[str, Any]]:
         """Set or replace a user's code via `PUT /api/v1/users/{id}/code`; returns each lock's sync result (3.7.0+, else `[]`)."""
         return await self._call_client(
-            api.async_set_user_code(self._session, self._host, self._port, None, user_id, code, confirm_code, secure=self._secure),
+            api.async_set_user_code(self._session, self._host, self._port, self._token, user_id, code, confirm_code, secure=self._secure),
             "code",
             secrets=(code, confirm_code),
         )
 
     async def async_clear_user_code(self, user_id: str) -> list[dict[str, Any]]:
         return await self._call_client(
-            api.async_clear_user_code(self._session, self._host, self._port, None, user_id, secure=self._secure), "code"
+            api.async_clear_user_code(self._session, self._host, self._port, self._token, user_id, secure=self._secure), "code"
         )
 
     async def async_set_duress_code(self, user_id: str, code: str, confirm_code: str | None) -> None:
         """Set a user's duress code via `PUT /api/v1/users/{id}/duress-code` (the user must be an administrator)."""
         await self._call_client(
-            api.async_set_duress_code(self._session, self._host, self._port, None, user_id, code, confirm_code, secure=self._secure),
+            api.async_set_duress_code(self._session, self._host, self._port, self._token, user_id, code, confirm_code, secure=self._secure),
             "duress code",
             secrets=(code, confirm_code),
         )
 
     async def async_delete_duress_code(self, user_id: str) -> None:
         await self._call_client(
-            api.async_delete_duress_code(self._session, self._host, self._port, None, user_id, secure=self._secure),
+            api.async_delete_duress_code(self._session, self._host, self._port, self._token, user_id, secure=self._secure),
             "duress code",
         )
 
@@ -262,7 +265,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         """Create an installer user; the service gives it 48 hours of access (`guestExpiresAt`)."""
         return await self._call_client(
             api.async_create_user(
-                self._session, self._host, self._port, None, name, "installer", code,
+                self._session, self._host, self._port, self._token, name, "installer", code,
                 confirm_code=confirm_code, secure=self._secure,
             ),
             "user",
@@ -271,7 +274,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
 
     async def async_get_guest_schedules(self, user_id: str) -> list[dict[str, Any]]:
         return await self._call_client(
-            api.async_get_guest_schedules(self._session, self._host, self._port, None, user_id, secure=self._secure),
+            api.async_get_guest_schedules(self._session, self._host, self._port, self._token, user_id, secure=self._secure),
             "schedule request",
         )
 
@@ -280,7 +283,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         fields.setdefault("time_zone", self.hass.config.time_zone)
         return await self._call_client(
             api.async_create_guest_schedule(
-                self._session, self._host, self._port, None, user_id, name, days, secure=self._secure, **fields
+                self._session, self._host, self._port, self._token, user_id, name, days, secure=self._secure, **fields
             ),
             "schedule",
         )
@@ -288,26 +291,26 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_update_guest_schedule(self, user_id: str, schedule_id: str, **fields: Any) -> dict[str, Any]:
         return await self._call_client(
             api.async_update_guest_schedule(
-                self._session, self._host, self._port, None, user_id, schedule_id, secure=self._secure, **fields
+                self._session, self._host, self._port, self._token, user_id, schedule_id, secure=self._secure, **fields
             ),
             "schedule",
         )
 
     async def async_delete_guest_schedule(self, user_id: str, schedule_id: str) -> None:
         await self._call_client(
-            api.async_delete_guest_schedule(self._session, self._host, self._port, None, user_id, schedule_id, secure=self._secure),
+            api.async_delete_guest_schedule(self._session, self._host, self._port, self._token, user_id, schedule_id, secure=self._secure),
             "schedule",
         )
 
     async def async_get_events(self, **filters: Any) -> list[dict[str, Any]]:
         """History via `GET /api/v1/events`; filters are the client's (type, device_id, user_id, since, until, before, limit)."""
         return await self._call_client(
-            api.async_get_events(self._session, self._host, self._port, None, secure=self._secure, **filters), "history request"
+            api.async_get_events(self._session, self._host, self._port, self._token, secure=self._secure, **filters), "history request"
         )
 
     async def async_get_mode_schedules(self) -> list[dict[str, Any]]:
         return await self._call_client(
-            api.async_get_mode_schedules(self._session, self._host, self._port, None, secure=self._secure), "schedule request"
+            api.async_get_mode_schedules(self._session, self._host, self._port, self._token, secure=self._secure), "schedule request"
         )
 
     @callback
@@ -321,7 +324,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         """Add a mode schedule; `time_zone` defaults to Home Assistant's, because the service runs in UTC."""
         schedule = await self._call_client(
             api.async_create_mode_schedule(
-                self._session, self._host, self._port, None, name, mode, time, days, enabled,
+                self._session, self._host, self._port, self._token, name, mode, time, days, enabled,
                 time_zone or self.hass.config.time_zone, secure=self._secure,
             ),
             "schedule",
@@ -332,7 +335,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_update_mode_schedule(self, schedule_id: str, **fields: Any) -> dict[str, Any]:
         schedule = await self._call_client(
             api.async_update_mode_schedule(
-                self._session, self._host, self._port, None, schedule_id, secure=self._secure, **fields
+                self._session, self._host, self._port, self._token, schedule_id, secure=self._secure, **fields
             ),
             "schedule",
         )
@@ -341,7 +344,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
 
     async def async_delete_mode_schedule(self, schedule_id: str) -> None:
         await self._call_client(
-            api.async_delete_mode_schedule(self._session, self._host, self._port, None, schedule_id, secure=self._secure),
+            api.async_delete_mode_schedule(self._session, self._host, self._port, self._token, schedule_id, secure=self._secure),
             "schedule",
         )
         current = self.data if self.data is not None else StreamState(panel=None, zones=[])
@@ -350,7 +353,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_set_chirp_tone(self, sensor_id: str, tone: str) -> dict[str, Any]:
         """Choose the chirp a sensor plays on the base station and keypads when it trips (`PATCH /sensors/{id}`)."""
         sensor = await self._call_client(
-            api.async_update_sensor(self._session, self._host, self._port, None, sensor_id, {"chirpTone": tone}, secure=self._secure),
+            api.async_update_sensor(self._session, self._host, self._port, self._token, sensor_id, {"chirpTone": tone}, secure=self._secure),
             "chirp tone",
             "an administrator",
         )
@@ -361,7 +364,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_update_sensor_settings(self, sensor_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         """Write a sensor's chime / kind / entryway fields (wire names, see sensor_settings.to_wire) via `PATCH /sensors/{id}`."""
         sensor = await self._call_client(
-            api.async_update_sensor(self._session, self._host, self._port, None, sensor_id, changes, secure=self._secure),
+            api.async_update_sensor(self._session, self._host, self._port, self._token, sensor_id, changes, secure=self._secure),
             "sensor setting",
             "an administrator",
         )
@@ -372,7 +375,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_quick_exit(self, sensor_id: str) -> dict[str, Any]:
         """Open the sensor's short quick-exit window (`POST /sensors/{id}/quick-exit`); returns `{sensorId, expiresAt}`."""
         return await self._call_client(
-            api.async_quick_exit(self._session, self._host, self._port, None, sensor_id, secure=self._secure),
+            api.async_quick_exit(self._session, self._host, self._port, self._token, sensor_id, secure=self._secure),
             "quick exit",
             "an administrator or installer",
         )
@@ -380,7 +383,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_update_modes(self, changes: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
         """Write per-mode entry/exit delays via `PATCH /api/v1/modes` (0-180 s) and publish the returned config at once."""
         modes = await self._call_client(
-            api.async_update_modes(self._session, self._host, self._port, None, changes, secure=self._secure),
+            api.async_update_modes(self._session, self._host, self._port, self._token, changes, secure=self._secure),
             "mode setting",
             "an administrator",
         )
@@ -396,7 +399,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_put_lock_mode_settings(self, node_id: int, **fields: Any) -> dict[str, Any]:
         """Change a lock's alarm automation via `PUT /api/v1/locks/{nodeId}/mode-settings` (administrator or installer)."""
         settings = await self._call_client(
-            api.async_put_lock_mode_settings(self._session, self._host, self._port, None, node_id, secure=self._secure, **fields),
+            api.async_put_lock_mode_settings(self._session, self._host, self._port, self._token, node_id, secure=self._secure, **fields),
             "lock automation",
         )
         current = self.data if self.data is not None else StreamState(panel=None, zones=[])
@@ -409,7 +412,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         """Write lock settings via `PATCH /api/v1/locks/{nodeId}/settings` and publish the returned lock at once."""
         lock = await self._call_client(
             api.async_update_lock_settings(
-                self._session, self._host, self._port, None, node_id, changes, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, changes, secure=self._secure
             ),
             "setting",
         )
@@ -423,14 +426,14 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         applied: the real state arrives as `lock.changed` through the stream.
         """
         await self._call_client(
-            api.async_set_locked(self._session, self._host, self._port, None, node_id, locked, secure=self._secure),
+            api.async_set_locked(self._session, self._host, self._port, self._token, node_id, locked, secure=self._secure),
             "lock" if locked else "unlock",
         )
 
     async def async_get_lock_schedule(self, node_id: int, user_id: int, kind: str, slot_id: int) -> dict[str, Any]:
         return await self._call_client(
             api.async_get_lock_schedule(
-                self._session, self._host, self._port, None, node_id, user_id, kind, slot_id, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, user_id, kind, slot_id, secure=self._secure
             ),
             "schedule request",
         )
@@ -440,7 +443,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     ) -> None:
         await self._call_client(
             api.async_set_lock_schedule(
-                self._session, self._host, self._port, None, node_id, user_id, kind, slot_id, schedule, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, user_id, kind, slot_id, schedule, secure=self._secure
             ),
             "schedule",
         )
@@ -448,7 +451,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_clear_lock_schedule(self, node_id: int, user_id: int, kind: str, slot_id: int) -> None:
         await self._call_client(
             api.async_clear_lock_schedule(
-                self._session, self._host, self._port, None, node_id, user_id, kind, slot_id, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, user_id, kind, slot_id, secure=self._secure
             ),
             "schedule",
         )
@@ -456,10 +459,16 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
     async def async_set_lock_schedules_enabled(self, node_id: int, user_id: int, enabled: bool) -> None:
         await self._call_client(
             api.async_set_lock_schedules_enabled(
-                self._session, self._host, self._port, None, node_id, user_id, enabled, secure=self._secure
+                self._session, self._host, self._port, self._token, node_id, user_id, enabled, secure=self._secure
             ),
             "schedule setting",
         )
+
+    @callback
+    def _start_reauth(self) -> None:
+        """Ask the user for a new token (a flow already in progress is reused)."""
+        if self.config_entry is not None:
+            self.config_entry.async_start_reauth(self.hass)
 
     def async_start(self, entry: ConfigEntry) -> None:
         """Start the persistent connect/read loop as a config-entry-scoped background task.
@@ -483,14 +492,21 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
         while True:
             try:
                 async for event in api.async_stream_events(
-                    self._session, self._host, self._port, None, secure=self._secure
+                    self._session, self._host, self._port, self._token, secure=self._secure
                 ):
                     if event["type"] == "snapshot":
                         attempt = 0
                     await self._handle_event(event)
             except asyncio.CancelledError:
                 raise
-            except (api.InvalidAuth, api.CannotConnect) as err:
+            except api.InvalidAuth:
+                # The service refused the token: retrying would only hammer its rate limiter. Stop, show the
+                # entities as unavailable and ask the user for a new token; reauth reloads the entry.
+                _LOGGER.warning("The Z-Wave Alarm service rejected the access token; starting reauthentication")
+                self.async_set_update_error(ConnectionError("Z-Wave Alarm access token rejected"))
+                self._start_reauth()
+                return
+            except api.CannotConnect as err:
                 _LOGGER.debug("Z-Wave Alarm stream connection error: %s", err)
 
             # The connection just ended (error, or the server/network closed
@@ -530,7 +546,7 @@ class ZwaveAlarmCoordinator(DataUpdateCoordinator[StreamState]):
             # zone list so the new entities can appear, then apply the event.
             try:
                 zones = await api.async_get_zones(
-                    self._session, self._host, self._port, None, secure=self._secure
+                    self._session, self._host, self._port, self._token, secure=self._secure
                 )
             except api.ZwaveAlarmError as err:
                 _LOGGER.debug("Could not refresh zones after unknown sensor event: %s", err)

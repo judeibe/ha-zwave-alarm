@@ -16,9 +16,10 @@ from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
-from custom_components.zwave_alarm.const import CONF_SSL, DOMAIN
+from custom_components.zwave_alarm.const import CONF_ACCESS_TOKEN, CONF_SSL, DOMAIN
 
 SENSOR = {
     "id": "s1", "zwaveNodeId": 2, "zoneId": "z1", "name": "Front door", "category": "intrusion",
@@ -115,6 +116,8 @@ class FakeService:
         self.chime_calls: list[dict] = []
         self.chime_status = 204
         self.auth_headers: list[str | None] = []
+        self.require_token: str | None = None  # set: every request without `Authorization: Bearer <it>` gets 401
+        self.seen_auth: list[str | None] = []  # the Authorization header of every request, whatever the route
 
     def _note(self, request: web.Request) -> None:
         self.auth_headers.append(request.headers.get("Authorization"))
@@ -380,10 +383,18 @@ class FakeService:
         self.connected.clear()
 
 
-@pytest.fixture
-async def service(socket_enabled):
-    fake = FakeService()
-    app = web.Application()
+def _app(fake: FakeService) -> web.Application:
+    """The fake service routes; a second server over the same fake lets a test move the entry to another port."""
+
+    @web.middleware
+    async def _auth(request: web.Request, handler):
+        header = request.headers.get("Authorization")
+        fake.seen_auth.append(header)
+        if fake.require_token is not None and header != f"Bearer {fake.require_token}":
+            return web.json_response({"error": {"code": "unauthorized", "message": "Invalid token"}}, status=401)
+        return await handler(request)
+
+    app = web.Application(middlewares=[_auth])
     app.router.add_get("/api/v1/panel", fake.panel)
     app.router.add_get("/api/v1/zones", fake.zones_handler)
     app.router.add_post("/api/v1/panel/disarm", fake.disarm)
@@ -411,7 +422,13 @@ async def service(socket_enabled):
     app.router.add_put("/api/v1/locks/{node_id}/users/{user_id}/schedules/enabled", fake.lock_schedules_enabled)
     app.router.add_route("*", "/api/v1/locks/{node_id}/users/{user_id}/schedules/{kind}/{slot_id}", fake.lock_schedule)
     app.router.add_get("/api/v1/stream", fake.stream)
-    server = TestServer(app, host="127.0.0.1")
+    return app
+
+
+@pytest.fixture
+async def service(socket_enabled):
+    fake = FakeService()
+    server = TestServer(_app(fake), host="127.0.0.1")
     await server.start_server()
     fake.port = server.port
     yield fake
@@ -431,11 +448,11 @@ async def setup(hass: HomeAssistant, service: FakeService):
     """
     entries: list[MockConfigEntry] = []
 
-    async def _setup(**extra: Any) -> MockConfigEntry:
+    async def _setup(version: int = 2, **extra: Any) -> MockConfigEntry:
         entry = MockConfigEntry(
             domain=DOMAIN,
             data={CONF_HOST: "127.0.0.1", CONF_PORT: service.port, CONF_SSL: False, **extra},
-            version=1 if extra else 2,
+            version=version,
             unique_id=f"127.0.0.1:{service.port}",
         )
         entry.add_to_hass(hass)
@@ -593,7 +610,7 @@ async def test_no_token_is_sent(hass: HomeAssistant, service: FakeService, setup
 
 
 async def test_legacy_entry_token_is_dropped(hass: HomeAssistant, service: FakeService, setup) -> None:
-    entry = await setup(access_token="stale-token")
+    entry = await setup(version=1, access_token="stale-token")
     await _settle(hass, service)
 
     assert entry.version == 2
@@ -604,8 +621,9 @@ async def test_legacy_entry_token_is_dropped(hass: HomeAssistant, service: FakeS
 
 async def test_config_flow_asks_only_for_connection_details(hass: HomeAssistant, service: FakeService) -> None:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    assert set(result["data_schema"].schema) == {CONF_HOST, CONF_PORT, CONF_SSL}
+    assert set(result["data_schema"].schema) == {CONF_HOST, CONF_PORT, CONF_SSL, CONF_ACCESS_TOKEN}
 
+    # Any host and port: a bare IP with no token still works, and no token is stored or sent.
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: service.port}
     )
@@ -613,6 +631,219 @@ async def test_config_flow_asks_only_for_connection_details(hass: HomeAssistant,
     assert result["data"] == {CONF_HOST: "127.0.0.1", CONF_PORT: service.port, CONF_SSL: False}
     assert set(service.auth_headers) == {None}
     await hass.config_entries.async_unload(result["result"].entry_id)
+
+
+async def test_config_flow_stores_the_token_and_sends_it(hass: HomeAssistant, service: FakeService) -> None:
+    service.require_token = "secret"
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: service.port, CONF_ACCESS_TOKEN: " secret "}
+    )
+    assert result["type"] == "create_entry"
+    assert result["data"][CONF_ACCESS_TOKEN] == "secret"  # surrounding whitespace is trimmed
+    assert "Bearer secret" in service.seen_auth
+    await hass.config_entries.async_unload(result["result"].entry_id)
+
+
+async def test_config_flow_rejects_a_missing_or_wrong_token_then_accepts_the_right_one(hass: HomeAssistant, service: FakeService) -> None:
+    service.require_token = "secret"
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    base = {CONF_HOST: "127.0.0.1", CONF_PORT: service.port}
+
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], base)
+    assert result["type"] == "form" and result["errors"] == {"base": "invalid_auth"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {**base, CONF_ACCESS_TOKEN: "wrong"})
+    assert result["type"] == "form" and result["errors"] == {"base": "invalid_auth"}
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {**base, CONF_ACCESS_TOKEN: "secret"})
+    assert result["type"] == "create_entry"
+    await hass.config_entries.async_unload(result["result"].entry_id)
+
+
+async def test_config_flow_unreachable_host_is_cannot_connect(hass: HomeAssistant, service: FakeService) -> None:
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: 1})
+    assert result["type"] == "form" and result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_entry_token_is_sent_on_every_request_and_the_stream(hass: HomeAssistant, service: FakeService, setup) -> None:
+    service.require_token = "secret"
+    await setup(access_token="secret")
+    await _settle(hass, service)
+    await hass.services.async_call(
+        "alarm_control_panel", "alarm_disarm", {"entity_id": "alarm_control_panel.zwave_alarm", "code": "1234"}, blocking=True
+    )
+
+    assert service.disarm_calls == [{"code": "1234"}]
+    assert service.seen_auth and set(service.seen_auth) == {"Bearer secret"}
+    assert hass.states.get("alarm_control_panel.zwave_alarm").state == "disarmed"
+
+
+async def test_an_entry_with_an_empty_token_sends_none(hass: HomeAssistant, service: FakeService, setup) -> None:
+    await setup(access_token="")
+    await _settle(hass, service)
+    assert set(service.seen_auth) == {None}
+
+
+@pytest.mark.parametrize("token", [None, "wrong"])
+async def test_setup_with_a_refused_token_starts_reauth_and_creates_no_entities(
+    hass: HomeAssistant, service: FakeService, setup, token
+) -> None:
+    service.require_token = "secret"
+    entry = await setup(**({CONF_ACCESS_TOKEN: token} if token else {}))
+    await hass.async_block_till_done()
+
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    assert hass.states.get("alarm_control_panel.zwave_alarm") is None
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["source"] for f in flows] == ["reauth"]
+    assert not service.sockets
+
+
+async def test_setup_with_an_unreachable_service_is_retried(hass: HomeAssistant, service: FakeService) -> None:
+    entry = MockConfigEntry(
+        domain=DOMAIN, data={CONF_HOST: "127.0.0.1", CONF_PORT: 1, CONF_SSL: False}, version=2, unique_id="127.0.0.1:1"
+    )
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+
+
+async def _rotate_token(hass: HomeAssistant, service: FakeService, monkeypatch, new: str) -> None:
+    """The service starts refusing the entry's token; the stream drops and tries to reconnect."""
+    monkeypatch.setattr("custom_components.zwave_alarm.coordinator.next_backoff", lambda *a, **k: 0.05)
+    service.require_token = new
+    await service.drop_connections()
+    for _ in range(100):
+        if hass.config_entries.flow.async_progress_by_handler(DOMAIN):
+            break
+        await asyncio.sleep(0.05)
+    await hass.async_block_till_done()
+
+
+async def test_a_token_refused_while_running_starts_reauth_and_stops_retrying(
+    hass: HomeAssistant, service: FakeService, setup, monkeypatch
+) -> None:
+    service.require_token = "secret"
+    await setup(access_token="secret")
+    await _settle(hass, service)
+
+    await _rotate_token(hass, service, monkeypatch, "rotated")
+
+    assert [f["context"]["source"] for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)] == ["reauth"]
+    assert hass.states.get("alarm_control_panel.zwave_alarm").state == "unavailable"
+    attempts = len(service.seen_auth)
+    await asyncio.sleep(0.4)  # many backoff periods
+    assert len(service.seen_auth) == attempts  # the retry loop has stopped
+
+
+async def test_reauth_with_the_new_token_reloads_the_entry(hass: HomeAssistant, service: FakeService, setup, monkeypatch) -> None:
+    service.require_token = "secret"
+    entry = await setup(access_token="secret")
+    await _settle(hass, service)
+    await _rotate_token(hass, service, monkeypatch, "rotated")
+    flow = hass.config_entries.flow.async_progress_by_handler(DOMAIN)[0]
+
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {CONF_ACCESS_TOKEN: "still-wrong"})
+    assert result["type"] == "form" and result["errors"] == {"base": "invalid_auth"}
+
+    result = await hass.config_entries.flow.async_configure(flow["flow_id"], {CONF_ACCESS_TOKEN: "rotated"})
+    assert result["type"] == "abort" and result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()
+    await _settle(hass, service)
+
+    assert entry.data[CONF_ACCESS_TOKEN] == "rotated"
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("alarm_control_panel.zwave_alarm").state == "armed_away"
+
+
+async def test_a_token_refused_on_an_action_starts_reauth(hass: HomeAssistant, service: FakeService, setup) -> None:
+    service.require_token = "secret"
+    entry = await setup(access_token="secret")
+    await _settle(hass, service)
+    service.require_token = "rotated"
+
+    with pytest.raises(HomeAssistantError, match="access token"):
+        await hass.services.async_call(
+            DOMAIN, "keypad_chime", {"device_id": _keypad_device_id(hass, entry), "sound": "doorbell"}, blocking=True
+        )
+    assert [f["context"]["source"] for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)] == ["reauth"]
+
+
+async def test_a_forbidden_action_is_an_error_not_a_reauth(hass: HomeAssistant, service: FakeService, setup) -> None:
+    service.require_token = "secret"
+    entry = await setup(access_token="secret")
+    await _settle(hass, service)
+    service.chime_status = 403
+
+    with pytest.raises(HomeAssistantError, match="only lets"):
+        await hass.services.async_call(
+            DOMAIN, "keypad_chime", {"device_id": _keypad_device_id(hass, entry), "sound": "doorbell"}, blocking=True
+        )
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_reconfigure_moves_the_entry_and_keeps_its_entities(hass: HomeAssistant, service: FakeService, setup) -> None:
+    service.require_token = "secret"
+    entry = await setup(access_token="secret")
+    await _settle(hass, service)
+    entity_registry = er.async_get(hass)
+    before = {e.entity_id: (e.unique_id, e.device_id) for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)}
+    assert before and entry.unique_id == f"127.0.0.1:{service.port}"
+    entry_id = entry.entry_id
+
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] == "form" and result["step_id"] == "reconfigure"
+    assert set(result["data_schema"].schema) == {CONF_HOST, CONF_PORT, CONF_SSL, CONF_ACCESS_TOKEN}
+    moved = TestServer(_app(service), host="127.0.0.1")  # the same service, now reachable on another address
+    await moved.start_server()
+    service.connected.clear()
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: moved.port})
+    assert result["type"] == "abort" and result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    await _settle(hass, service)
+
+    assert entry.entry_id == entry_id
+    assert entry.unique_id == f"127.0.0.1:{moved.port}" != f"127.0.0.1:{service.port}"  # the unique id really moved
+    assert entry.data[CONF_PORT] == moved.port
+    assert entry.data[CONF_ACCESS_TOKEN] == "secret"  # an empty token field keeps the stored one
+    after = {e.entity_id: (e.unique_id, e.device_id) for e in er.async_entries_for_config_entry(entity_registry, entry.entry_id)}
+    assert after == before  # same entities, same devices: history and automations survive
+    assert entry.state is ConfigEntryState.LOADED
+    assert hass.states.get("alarm_control_panel.zwave_alarm").state == "armed_away"
+    await hass.config_entries.async_unload(entry.entry_id)
+    await moved.close()
+
+
+async def test_reconfigure_refuses_an_address_another_entry_uses(hass: HomeAssistant, service: FakeService, setup) -> None:
+    entry = await setup()
+    await _settle(hass, service)
+    other = MockConfigEntry(
+        domain=DOMAIN, data={CONF_HOST: "hub.local", CONF_PORT: 3000, CONF_SSL: False}, version=2, unique_id="hub.local:3000",
+    )
+    other.add_to_hass(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: "hub.local", CONF_PORT: 3000})
+    assert result["type"] == "abort" and result["reason"] == "already_configured"
+    assert entry.unique_id == f"127.0.0.1:{service.port}" and entry.data[CONF_HOST] == "127.0.0.1"
+
+
+async def test_reconfigure_reports_a_bad_address_and_a_bad_token(hass: HomeAssistant, service: FakeService, setup) -> None:
+    service.require_token = "secret"
+    entry = await setup(access_token="secret")
+    await _settle(hass, service)
+
+    result = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: 1})
+    assert result["type"] == "form" and result["errors"] == {"base": "cannot_connect"}
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_HOST: "127.0.0.1", CONF_PORT: service.port, CONF_ACCESS_TOKEN: "wrong"}
+    )
+    assert result["type"] == "form" and result["errors"] == {"base": "invalid_auth"}
+    assert entry.data[CONF_ACCESS_TOKEN] == "secret"
 
 
 async def _push(hass: HomeAssistant, service: FakeService, message: dict) -> None:

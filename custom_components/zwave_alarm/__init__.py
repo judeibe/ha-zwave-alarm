@@ -23,7 +23,7 @@ import zwave_alarm_client as api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_DEVICE_ID, ATTR_ENTITY_ID, CONF_HOST, CONF_PORT
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -32,7 +32,7 @@ from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util import dt as dt_util
 
-from .const import CAPABILITY_CHIME, CONF_SHOW_IN_SIDEBAR, CONF_SSL, DOMAIN
+from .const import CAPABILITY_CHIME, CONF_SHOW_IN_SIDEBAR, CONF_SSL, DOMAIN, entry_token
 from .coordinator import ZwaveAlarmCoordinator
 from .guest_schedule_state import (
     GUEST_WEEKDAYS,
@@ -492,14 +492,14 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Z-Wave Alarm from a config entry."""
     session = async_get_clientsession(hass)
-    coordinator = ZwaveAlarmCoordinator(
-        hass,
-        entry,
-        session,
-        entry.data[CONF_HOST],
-        entry.data[CONF_PORT],
-        entry.data.get(CONF_SSL, False),
-    )
+    host, port, secure, token = entry.data[CONF_HOST], entry.data[CONF_PORT], entry.data.get(CONF_SSL, False), entry_token(entry)
+    try:
+        await api.async_validate_connection(session, host, port, token, secure=secure)
+    except api.InvalidAuth as err:
+        raise ConfigEntryAuthFailed("The Z-Wave Alarm service rejected the access token") from err
+    except api.CannotConnect as err:
+        raise ConfigEntryNotReady(f"Cannot reach the Z-Wave Alarm service at {host}:{port}") from err
+    coordinator = ZwaveAlarmCoordinator(hass, entry, session, host, port, secure, token)
     coordinator.async_start(entry)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
