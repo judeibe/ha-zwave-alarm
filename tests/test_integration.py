@@ -664,6 +664,62 @@ async def test_keypad_event_fires_only_that_keypads_event_entity(hass: HomeAssis
     assert hass.states.get("event.hall_keypad_keypad_input").state == "unknown"
 
 
+async def test_rejected_code_fires_the_keypad_event_with_node_adapter_and_attempts_but_no_code(
+    hass: HomeAssistant, service: FakeService, setup
+) -> None:
+    await setup()
+    await _settle(hass, service)
+    await _push(hass, service, {"type": "keypad.changed", "keypad": {**KEYPAD, "nodeId": 30, "label": "Hall Keypad"}})
+
+    # A server never sends these, so this also proves nothing code-like is copied through.
+    await _push(hass, service, {
+        "type": "keypad.event", "nodeId": 12, "adapterId": "ring-keypad-v2",
+        "input": {"kind": "code_rejected", "attempts": 2, "code": "4821", "reason": "locked", "userId": "u1"},
+    })
+
+    state = hass.states.get("event.ring_keypad_v2_keypad_input")
+    assert state.attributes["event_type"] == "code_rejected"
+    assert state.attributes["keypad_node_id"] == 12
+    assert state.attributes["adapter_id"] == "ring-keypad-v2"
+    assert state.attributes["attempts"] == 2
+    assert "4821" not in str(state.as_dict()) and "locked" not in str(state.as_dict()) and "u1" not in str(state.as_dict())
+    assert hass.states.get("event.hall_keypad_keypad_input").state == "unknown"
+
+
+async def test_each_rejected_attempt_fires_with_a_rising_count_and_old_kinds_still_work(
+    hass: HomeAssistant, service: FakeService, setup
+) -> None:
+    await setup()
+    await _settle(hass, service)
+
+    for attempts in (1, 2, 3):
+        await _push(hass, service, {
+            "type": "keypad.event", "nodeId": 12, "adapterId": "ring-keypad-v2",
+            "input": {"kind": "code_rejected", "attempts": attempts},
+        })
+        assert hass.states.get("event.ring_keypad_v2_keypad_input").attributes["attempts"] == attempts
+
+    await _push(hass, service, {"type": "keypad.event", "nodeId": 12, "adapterId": "ring-keypad-v2", "input": {"kind": "disarm"}})
+    state = hass.states.get("event.ring_keypad_v2_keypad_input")
+    assert state.attributes["event_type"] == "disarm"
+    assert "attempts" not in state.attributes and "keypad_node_id" not in state.attributes
+
+
+async def test_a_recorded_rejected_code_reaches_the_security_events_entity(hass: HomeAssistant, service: FakeService, setup) -> None:
+    await setup()
+    await _settle(hass, service)
+
+    await _push(hass, service, {"type": "event.recorded", "event": {
+        "id": "e1", "type": "keypad_code_rejected", "source": "system", "sourceUserId": None, "details": "Code rejected at keypad",
+        "occurredAt": 1_700_000_000_000, "actor": "System", "deviceId": "node-12", "deviceName": "Ring Keypad",
+    }})
+
+    state = hass.states.get("event.zwave_alarm_security_events")
+    assert state.attributes["event_type"] == "keypad_code_rejected"
+    assert state.attributes["device_id"] == "node-12"
+    assert state.attributes["details"] == "Code rejected at keypad"
+
+
 async def test_unknown_keypad_event_kind_is_ignored(hass: HomeAssistant, service: FakeService, setup) -> None:
     await setup()
     await _settle(hass, service)

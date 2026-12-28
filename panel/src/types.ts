@@ -75,6 +75,10 @@ export interface HistoryEvent {
   actor: string | null;
   deviceId: string | null;
   deviceName: string | null;
+  /** Only on `keypad_code_rejected` (null on every other type): the keypad, the attempts in the 60 s window, and the last one's time. */
+  keypadNodeId?: number | null;
+  attemptCount?: number | null;
+  lastAttemptAt?: number | null;
 }
 export interface Sensor {
   id: string;

@@ -47,7 +47,8 @@
               "arm_home": "Arm home",
               "disarm": "Disarm",
               "cancel": "Cancel",
-              "emergency": "Emergency"
+              "emergency": "Emergency",
+              "code_rejected": "Code rejected"
             }
           }
         }

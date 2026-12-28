@@ -36,5 +36,10 @@ def test_the_lock_kinds_are_known() -> None:
     assert {"lock_locked", "lock_unlocked", "lock_jammed", "lock_offline", "lock_online"} <= _entity_types()
 
 
+def test_the_rejected_keypad_code_kind_is_known_and_can_be_filtered_in_history() -> None:
+    assert "keypad_code_rejected" in _entity_types()
+    assert "keypad_code_rejected" in _history_page_types()
+
+
 def test_the_parsing_finds_something() -> None:
     assert len(_entity_types()) > 25 and len(_history_page_types()) > 15
