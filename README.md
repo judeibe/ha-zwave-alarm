@@ -117,7 +117,17 @@ data:
 
 Locks need a Z-Wave Alarm service and `zwave-alarm-client` (0.5.0 or later) that include the lock API.
 
-All entities go `unavailable` while the service is unreachable (never `disarmed`). Setup asks only for the host and port; no token or other authentication is needed. The config flow has a "Use HTTPS/WSS" option for deployments behind TLS.
+All entities go `unavailable` while the service is unreachable (never `disarmed`). Setup asks for the host and port, plus an optional **Access token**: leave it empty while the service's authentication is off. The config flow has a "Use HTTPS/WSS" option for deployments behind TLS. Any host and port work, including a plain IP address, so Home Assistant Container and Core installs need nothing special.
+
+### Using the Z-Wave Alarm Home Assistant app
+
+If the service runs as the Home Assistant app, point the integration at the app's **internal hostname**, not at an ingress URL (ingress needs a signed-in Home Assistant session and cannot be used by an integration):
+
+1. Open the app in **Settings > Apps** and copy the hostname from its **Info** page. It is the app id with `_` replaced by `-`, so it starts with a short hash of the repository URL that you must read off the page rather than guess.
+2. Add the integration and enter that hostname as the **Host** and the API port (3000 by default) as the **Port**. The API port is off by default in the app, so turn it on in the app's **Network** section first if Home Assistant reaches the app over the host's address; the internal hostname needs no port mapping.
+3. With authentication on (the app's default), create a **Home Assistant link** token in the app's web interface and paste it into **Access token**. The token is shown once.
+
+If the repository URL (or branch) changes, the hash in the hostname changes with it. Use **Reconfigure** on the integration entry to enter the new host or port: the entry keeps its entities, devices and automations. If the service rejects the token (revoked or rotated), Home Assistant shows a **Repair** and asks for a new one; entities stay `unavailable` until you enter it.
 
 This repo contains `custom_components/zwave_alarm`, the Home Assistant custom component built in Phase 03. It exposes this service's alarm panel and sensors as native Home Assistant entities (`alarm_control_panel.zwave_alarm`, `binary_sensor.zwave_alarm_zone_<zone>`, `sensor.zwave_alarm_fault_count`), kept live via a WebSocket connection to `/api/v1/stream`.
 

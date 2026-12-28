@@ -40,7 +40,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 import zwave_alarm_client as api
-from .const import CONF_SSL, DOMAIN
+from .const import CONF_SSL, DOMAIN, entry_token
 from .coordinator import ZwaveAlarmCoordinator
 from .coordinator_state import StreamState, merge_panel
 from .panel_state import describe_faulted, map_panel_mode, panel_attributes
@@ -117,6 +117,7 @@ class ZwaveAlarmControlPanel(
         self._host: str = entry.data[CONF_HOST]
         self._port: int = entry.data[CONF_PORT]
         self._secure: bool = entry.data.get(CONF_SSL, False)
+        self._token: str | None = entry_token(entry)
         self._attr_unique_id = f"{entry.entry_id}_panel"
         # Explicit entity_id so it is the contract's `alarm_control_panel.zwave_alarm`
         # rather than the slug of the device name (`z_wave_alarm`).
@@ -200,7 +201,7 @@ class ZwaveAlarmControlPanel(
         session = async_get_clientsession(self.hass)
         try:
             panel = await func(
-                session, self._host, self._port, None, secure=self._secure, **kwargs
+                session, self._host, self._port, self._token, secure=self._secure, **kwargs
             )
         except api.NeedsBypass as err:  # a Conflict subclass; the generic handlers below must not see it
             raise ServiceValidationError(

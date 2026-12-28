@@ -868,3 +868,14 @@ async def test_a_429_on_the_websocket_says_how_long_to_wait(hass, hass_ws_client
         resp = await _send(await hass_ws_client(hass), "user/set_code", user_id="u1", code="4821")
     assert resp["error"]["code"] == "too_many_requests"
     assert resp["error"]["message"] == "Too many attempts. Try again in 30 seconds."
+
+
+async def test_panel_commands_carry_the_entry_token(hass, entry) -> None:
+    from custom_components.zwave_alarm.const import CONF_ACCESS_TOKEN, entry_token
+    from custom_components.zwave_alarm.websocket_api import _Call
+
+    assert _Call(hass, entry).args[3] is None  # no token stored: nothing is sent
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_ACCESS_TOKEN: ""})
+    assert entry_token(entry) is None and _Call(hass, entry).args[3] is None  # an empty token counts as none
+    hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_ACCESS_TOKEN: "secret"})
+    assert _Call(hass, entry).args[3] == "secret"

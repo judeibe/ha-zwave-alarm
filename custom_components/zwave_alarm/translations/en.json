@@ -3,19 +3,48 @@
     "step": {
       "user": {
         "title": "Connect to Z-Wave Alarm",
-        "description": "Enter the host and port of your Z-Wave Alarm service.",
+        "description": "Enter the host and port of your Z-Wave Alarm service. If it runs as the Home Assistant app, copy its internal hostname from the app's Info page (not an ingress URL) and use the API port. Leave the access token empty if the service's authentication is off.",
         "data": {
           "host": "Host",
           "port": "Port",
-          "ssl": "Use HTTPS/WSS"
+          "ssl": "Use HTTPS/WSS",
+          "access_token": "Access token"
+        },
+        "data_description": {
+          "host": "The service's address, or the app's internal hostname from its Info page.",
+          "access_token": "A Home Assistant link token created in the Z-Wave Alarm web interface. Only needed when authentication is on."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Re-authenticate Z-Wave Alarm",
+        "description": "The Z-Wave Alarm service at {host} rejected the access token. Create a new Home Assistant link token in its web interface and enter it here.",
+        "data": {
+          "access_token": "Access token"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Z-Wave Alarm",
+        "description": "Change where Home Assistant reaches the service. Entities and automations are kept. Leave the access token empty to keep the current one.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "ssl": "Use HTTPS/WSS",
+          "access_token": "Access token"
+        },
+        "data_description": {
+          "host": "The service's address, or the app's internal hostname from its Info page.",
+          "access_token": "Leave empty to keep the stored token."
         }
       }
     },
     "error": {
-      "cannot_connect": "Failed to connect to the Z-Wave Alarm service."
+      "cannot_connect": "Failed to connect to the Z-Wave Alarm service.",
+      "invalid_auth": "The service rejected the access token."
     },
     "abort": {
-      "already_configured": "This Z-Wave Alarm service is already configured."
+      "already_configured": "This Z-Wave Alarm service is already configured.",
+      "reauth_successful": "The access token was updated.",
+      "reconfigure_successful": "The connection details were updated."
     }
   },
   "entity": {

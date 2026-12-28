@@ -21,7 +21,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 import zwave_alarm_client as api
 
-from .const import CONF_SSL, DOMAIN
+from .const import CONF_SSL, DOMAIN, entry_token
 from .fault_state import faulted_sensors
 from .guest_schedule_state import GUEST_WEEKDAYS, InvalidSchedule, check_mode_schedule, check_schedule, normalize_time, schedule_fields
 from .lock_mode_state import MODES, sync_summary
@@ -99,7 +99,7 @@ class _Call:
             async_get_clientsession(hass),
             entry.data[CONF_HOST],
             entry.data[CONF_PORT],
-            None,
+            entry_token(entry),
         )
         self.kwargs = {"secure": entry.data.get(CONF_SSL, False)}
 
