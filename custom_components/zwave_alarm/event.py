@@ -58,6 +58,9 @@ SECURITY_EVENT_TYPES = [
     "lock_jammed",
     "lock_offline",
     "lock_online",
+    # newer services: a rejected keypad code, one event per 60 s window per keypad (the count is on the keypad's
+    # input event entity); `device_id` is "node-<n>", and it never carries a code
+    "keypad_code_rejected",
 ]
 
 
@@ -111,7 +114,11 @@ class ZwaveAlarmSecurityEvents(EventEntity):
 
 
 class ZwaveAlarmKeypadInputEvent(ZwaveAlarmKeypadEntity, EventEntity):
-    """Fires on each button press on one keypad (`keypad.event`); never carries the entered code."""
+    """Fires on each button press on one keypad (`keypad.event`), and on each rejected code (`code_rejected`).
+
+    Never carries the entered code. A rejected code has `keypad_node_id`, `adapter_id` and `attempts` (the count in the
+    keypad's current 60 s window); the once-per-window history record is `event.zwave_alarm_security_events`.
+    """
 
     _attr_translation_key = "keypad_input"
     _attr_event_types = KEYPAD_EVENT_TYPES

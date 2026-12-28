@@ -9,13 +9,13 @@ const KINDS: [string, string][] = [
   ["armed,disarmed,bypassed", "Arming"],
   ["alarm_triggered,alarm_cleared,breach,siren_silenced", "Alarms"],
   ["tamper,tamper_cleared,device_fault", "Faults and tamper"],
-  ["code_added,code_changed,code_removed,duress_code_set,duress_code_removed,guest_code_used,lockout", "Codes"],
+  ["code_added,code_changed,code_removed,duress_code_set,duress_code_removed,guest_code_used,lockout,keypad_code_rejected", "Codes"],
   ["guest_schedule_added,guest_schedule_updated,guest_schedule_removed", "Guest schedules"],
   ["lock_locked,lock_unlocked,lock_jammed,lock_offline,lock_online", "Locks"],
   ["mode_schedule_added,mode_schedule_updated,mode_schedule_removed,mode_schedule_applied,mode_schedule_skipped", "Mode schedules"],
 ];
 const label = (type: string) => type.replaceAll("_", " ");
-const tone = (type: string) => (/alarm_triggered|breach|tamper$|lockout/.test(type) ? "alert" : /cleared|disarmed/.test(type) ? "ok" : undefined);
+const tone = (type: string) => (/alarm_triggered|breach|tamper$|lockout|keypad_code_rejected/.test(type) ? "alert" : /cleared|disarmed/.test(type) ? "ok" : undefined);
 
 /** The alarm's history, newest first: who did it, which device it concerned, and what happened. */
 export function HistoryPage() {

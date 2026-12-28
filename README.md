@@ -21,7 +21,7 @@ Each keypad the service discovers (for example a Ring Keypad v2) becomes its own
 
 | Entity | Purpose |
 |---|---|
-| `event.<keypad>_keypad_input` | One event per button press: `code_entered`, `arm_away`, `arm_home`, `disarm`, `cancel` or `emergency` (attribute `emergency`: `fire`, `police` or `medical`). The entered code is never exposed. Unknown kinds are ignored. |
+| `event.<keypad>_keypad_input` | One event per button press: `code_entered`, `arm_away`, `arm_home`, `disarm`, `cancel` or `emergency` (attribute `emergency`: `fire`, `police` or `medical`), and `code_rejected` when a code typed at the keypad is refused (see below). The entered code is never exposed. Unknown kinds are ignored. |
 | `binary_sensor.<keypad>_connectivity` | `on` while the keypad is online. |
 | `sensor.<keypad>_battery` | Battery percentage; `unknown` when the keypad doesn't report one. |
 
@@ -34,6 +34,42 @@ One keypad-wide setting is a switch on the Z-Wave Alarm device (it appears once 
 PINs belong to people: set them on the panel's **People** page. The panel's **Keypads** page lists each keypad (online/offline, battery) and has the same PIN-to-arm toggle.
 
 The `zwave_alarm.keypad_chime` action plays a chime on the selected keypad devices with a `sound` and an optional `volume` from 0 to 99.
+
+### Rejected keypad codes
+
+A service that records rejected codes sends a `keypad.event` with `input.kind` `code_rejected` for every refused attempt: an unknown code, a locked account, an expired guest code, a guest outside their schedule, or a duress code used to arm. It is not sent when no code was typed, or for a wrong code typed while the panel is already disarmed. The keypad's `event.<keypad>_keypad_input` entity fires `code_rejected` with these attributes:
+
+| Attribute | Meaning |
+|---|---|
+| `keypad_node_id` | Z-Wave node id of the keypad that refused the code. |
+| `adapter_id` | The keypad's adapter, for example `ring-keypad-v2`. |
+| `attempts` | Rejected codes on this keypad in its current 60 second window, counting this one (1, 2, 3, ...). `None` if the service didn't send a number. |
+
+Neither the event nor its attributes carry the entered code, the user it matched or the reason it was refused (a reason would tell anyone who can read the history that a guess matched a real account).
+
+The service also records one `keypad_code_rejected` security event per keypad per 60 second window, which fires `event.zwave_alarm_security_events` once (attribute `device_id` is `node-<n>`, `details` is "Code rejected at keypad") and shows in the panel's **History** page under **Codes**. Its count is not in the push; read it from the keypad entity's `attempts`, or from the service's history. The keypad entity is the one to automate on, because it fires on every attempt:
+
+```yaml
+alias: "Z-Wave Alarm: wrong codes at a keypad"
+triggers:
+  - trigger: state
+    entity_id: event.ring_keypad_v2_keypad_input
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state.attributes.event_type == 'code_rejected'
+         and trigger.to_state.attributes.attempts | int(0) >= 3 }}
+actions:
+  - action: notify.mobile_app_your_phone # replace with your Companion App notify service
+    data:
+      title: "Wrong codes at the keypad"
+      message: >-
+        {{ trigger.to_state.attributes.attempts }} rejected codes at keypad
+        {{ trigger.to_state.attributes.keypad_node_id }}
+mode: queued
+```
+
+Locking a keypad out after repeated rejections and built-in alerting are follow-ups; for now the automation above is the way to react.
 
 ## Schlage locks (BE469 and BE468)
 
